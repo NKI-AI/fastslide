@@ -4,7 +4,7 @@
 # subprojects/simpletiff -> ../../simpletiff.
 [wrap-git]
 url = https://github.com/NKI-AI/simpletiff.git
-revision = 71d0bc54be7d84aef36b784a71035c58139b61e6
+revision = fe5455222376aed3648fb13186a234dbc5a163f5
 
 [provide]
 dependency_names = simpletiff

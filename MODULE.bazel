@@ -59,7 +59,7 @@ git_override(
 bazel_dep(name = "simpletiff", version = "0.0.1")
 git_override(
     module_name = "simpletiff",
-    commit = "71d0bc54be7d84aef36b784a71035c58139b61e6",
+    commit = "fe5455222376aed3648fb13186a234dbc5a163f5",
     remote = "https://github.com/NKI-AI/simpletiff.git",
 )
 
