@@ -2264,6 +2264,22 @@ cc_test(
 )
 
 cc_test(
+    name = "sparse_tiff_test",
+    size = "small",
+    srcs = ["src/readers/generictiff/sparse_tiff_test.cpp"],
+    deps = [
+        ":core",
+        ":formats_generictiff",
+        ":image",
+        ":runtime",
+        ":slide_reader",
+        "@aifocore-cpp//:result",
+        "@googletest//:gtest",
+        "@googletest//:gtest_main",
+    ],
+)
+
+cc_test(
     name = "omezarr_metadata_test",
     size = "small",
     srcs = ["src/readers/omezarr/omezarr_metadata_test.cpp"],
