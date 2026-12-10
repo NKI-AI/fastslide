@@ -31,6 +31,7 @@
 #include "fastslide/runtime/cache_interface.h"
 #include "simpletiff/index.h"
 #include "simpletiff/reader.h"
+#include "simpletiff/tiff_parser.h"
 
 namespace fastslide {
 namespace readers {
@@ -52,6 +53,27 @@ struct DecodedInterleavedView {
   uint32_t channels = 0;
 };
 
+/// @brief Whether the file stores no data for a tile or strip.
+///
+/// Sparse TIFFs leave out tiles that hold only background: their entry in
+/// TileByteCounts (or StripByteCounts) is 0. Philips scanners write their
+/// slides this way. Such a tile is not an error; it reads as background.
+inline bool IsTileOrStripAbsent(const simpletiff::TiffIndex& tiff_index,
+                                uint32_t page_index,
+                                uint32_t tile_or_strip_index) {
+  uint64_t offset = 0;
+  uint64_t byte_count = 0;
+  return simpletiff::EnsureTileLoaded(
+             tiff_index, page_index, tile_or_strip_index, offset, byte_count) &&
+         byte_count == 0;
+}
+
+/// @brief Whether a read failed only because the tile or strip is absent
+///        from a sparse TIFF (see @ref IsTileOrStripAbsent).
+inline bool IsAbsentTileStatus(const aifocore::Status& status) {
+  return status.code() == aifocore::StatusCode::kNotFound;
+}
+
 /// @brief Read exactly one TIFF tile (tiled) or strip (striped) into `buffer`.
 ///
 /// This helper centralizes the "ReadTile vs ReadStripe + compute decoded dims"
@@ -63,6 +85,8 @@ struct DecodedInterleavedView {
 /// @param decode_ctx Per-thread decode context (scratch buffers, JPEG state)
 /// @param buffer Destination buffer (will be resized by simpletiff)
 /// @return View of decoded pixel data in `buffer`
+/// @retval NotFound if the file stores no data for the tile or strip (see
+///         @ref IsTileOrStripAbsent); the caller decides what that reads as
 inline aifocore::Result<DecodedInterleavedView> ReadTileOrStrip(
     const simpletiff::TiffIndex& tiff_index, uint32_t page_index,
     uint32_t tile_or_strip_index, simpletiff::DecodeContext& decode_ctx,
@@ -166,6 +190,13 @@ inline aifocore::Result<DecodedInterleavedView> ReadTileOrStrip(
   }
 
   if (!read_result.ok()) {
+    if (IsTileOrStripAbsent(tiff_index, page_index, tile_or_strip_index)) {
+      return AIFOCORE_MAKE_STATUS(
+          aifocore::StatusCode::kNotFound,
+          aifocore::fmt::format("Tile/strip {} of page {} is not stored in "
+                                "the file (byte count 0)",
+                                tile_or_strip_index, page_index));
+    }
     return AIFOCORE_MAKE_STATUS(
         aifocore::StatusCode::kInternal,
         aifocore::fmt::format("Failed to read tile/strip {} from page {}: {}",

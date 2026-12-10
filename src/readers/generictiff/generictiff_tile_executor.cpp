@@ -84,8 +84,16 @@ aifocore::Status GenericTiffTileExecutor::ExecutePlan(
           }
         }
 
-        AIFOCORE_ASSIGN_OR_RETURN(const TileHandle tile,
-                                  ReadTile(operation, context));
+        auto tile_or = ReadTile(operation, context);
+        if (!tile_or.ok()) {
+          // A tile a sparse TIFF leaves out is background: paint nothing.
+          if (readers::simpletiff_decode::IsAbsentTileStatus(
+                  tile_or.status())) {
+            return aifocore::Status::OkStatus();
+          }
+          return tile_or.status();
+        }
+        const TileHandle& tile = *tile_or;
         return readers::simpletiff_exec::PaintTileMaybeLocked(
             writer_ref, operation, tile->data, tile->size[0], tile->size[1],
             tile_channels, writer_mutex);
