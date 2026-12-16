@@ -6,7 +6,7 @@ build-backend = "mesonpy"
 
 [project]
 name = "fastslide"
-version = "0.8.6"
+version = "0.8.7"
 description = "High-performance whole slide image reader for digital pathology"
 readme = "README.md"
 authors = [
