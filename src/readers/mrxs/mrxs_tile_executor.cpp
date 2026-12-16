@@ -23,6 +23,7 @@
 #include <memory>
 #include <mutex>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
@@ -108,20 +109,27 @@ aifocore::Status MrxsTileExecutor::ExecutePlan(const core::TilePlan& plan,
     op_group[i] = it->second;
   }
 
-  // Phase 1: decode in parallel, keeping each stored image for phase 2 (a
-  // failed image stays null).
+  // Phase 1: decode in parallel, keeping each stored image for phase 2. A
+  // tile that can't be read or decoded fails the read, as in OpenSlide.
   std::vector<TileHandle> decoded(rep_op.size());
+  std::mutex error_mutex;
+  std::optional<aifocore::Status> first_error;
 
   readers::ForEachTileOp(rep_op.size(), [&](size_t g) {
     const auto& op = plan.operations[rep_op[g]];
     auto image_or = ReadTile(op, context, zoom_level);
     if (!image_or.ok()) {
-      std::cerr << "Failed to read/decode tile at (" << op.tile_coord.x << ", "
-                << op.tile_coord.y << "): " << image_or.status().ToString();
-      return;  // Continue processing other tiles
+      std::lock_guard<std::mutex> lock(error_mutex);
+      if (!first_error.has_value()) {
+        first_error = image_or.status();
+      }
+      return;
     }
     decoded[g] = *std::move(image_or);
   });
+  if (first_error.has_value()) {
+    return *first_error;
+  }
 
   // Phase 2: paint serially, bottom row first and right to left within a row,
   // so the bottom-right tile wins an overlap. OpenSlide does the same: its
@@ -141,25 +149,13 @@ aifocore::Status MrxsTileExecutor::ExecutePlan(const core::TilePlan& plan,
                    });
 
   std::mutex accumulator_mutex;
-  int error_count = 0;
   for (const uint32_t i : paint_order) {
-    const TileHandle& image = decoded[op_group[i]];
-    if (!image) {
-      continue;
-    }
     const auto& op = plan.operations[i];
-    auto status = PaintTileOperation(op, image->data, context, zoom_level,
-                                     writer, accumulator_mutex);
+    auto status = PaintTileOperation(op, decoded[op_group[i]]->data, context,
+                                     zoom_level, writer, accumulator_mutex);
     if (!status.ok()) {
-      error_count++;
-      std::cerr << "Tile at (" << op.tile_coord.x << ", " << op.tile_coord.y
-                << ") failed: " << status.ToString();
+      return status;
     }
-  }
-
-  if (error_count > 0) {
-    std::cerr << error_count << " tile(s) failed during parallel execution"
-              << std::endl;
   }
 
   return aifocore::Status::OkStatus();
