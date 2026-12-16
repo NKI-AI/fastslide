@@ -14,7 +14,6 @@
 
 #include "fastslide/readers/aperio/aperio_tile_executor.h"
 
-#include <atomic>
 #include <cstring>
 #include <iostream>
 #include <mutex>
@@ -36,8 +35,7 @@ namespace fastslide {
 aifocore::Status AperioTileExecutor::ExecutePlan(
     const core::TilePlan& plan, const AperioExecContext& context,
     runtime::Canvas& writer) {
-  std::atomic<int> error_count{0};
-  return readers::simpletiff_exec::ExecuteOpsWithThreadPoolBestEffort(
+  return readers::simpletiff_exec::ExecuteOpsWithThreadPoolStopOnError(
       plan, writer,
       [&](const core::TileReadOp& operation, runtime::Canvas& writer_ref,
           std::mutex& writer_mutex) -> aifocore::Status {
@@ -51,15 +49,6 @@ aifocore::Status AperioTileExecutor::ExecutePlan(
         }
         return ExecuteTileOperation(operation, context, *params_or, writer_ref,
                                     writer_mutex);
-      },
-      [&](const core::TileReadOp& operation, const aifocore::Status& status) {
-        const int count =
-            error_count.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (count <= 10) {
-          std::cerr << "Tile at (" << operation.tile_coord.x << ", "
-                    << operation.tile_coord.y
-                    << ") failed: " << status.ToString() << "\n";
-        }
       });
 }
 
@@ -108,34 +97,28 @@ aifocore::Status AperioTileExecutor::ExecuteTileOperation(
     std::mutex& writer_mutex) {
   auto tile_or = ReadTile(operation, context, params);
 
-  aifocore::Status write_status;
   if (tile_or.ok()) {
     const TileHandle& tile = *tile_or;
-    write_status = readers::simpletiff_exec::PaintTileMaybeLocked(
+    return readers::simpletiff_exec::PaintTileMaybeLocked(
         writer, operation, tile->data, tile->size[0], tile->size[1],
         tile->channels, writer_mutex);
-  } else if (tile_or.status().code() == aifocore::StatusCode::kDataLoss) {
+  }
+  if (tile_or.status().code() == aifocore::StatusCode::kDataLoss) {
     // A tile with lost data reads as black.
     const std::vector<uint8_t> zeros(static_cast<size_t>(params.tile_width) *
                                      params.tile_height *
                                      params.samples_per_pixel);
-    write_status = readers::simpletiff_exec::PaintTileMaybeLocked(
+    return readers::simpletiff_exec::PaintTileMaybeLocked(
         writer, operation, zeros, params.tile_width, params.tile_height,
         static_cast<uint32_t>(params.samples_per_pixel), writer_mutex);
-  } else {
-    std::cerr << aifocore::fmt::format(
-        "Failed to read/decode tile at ({}, {}) in {}: {}\n",
-        operation.tile_coord.x, operation.tile_coord.y, context.GetFilename(),
-        tile_or.status().ToString());
-    return aifocore::Status::OkStatus();  // Continue processing other tiles
   }
-
-  if (!write_status.ok()) {
-    std::cerr << "Failed to write tile: " << write_status.ToString();
-    return aifocore::Status::OkStatus();  // Continue processing other tiles
+  // A tile the file doesn't store is background, as in OpenSlide: paint
+  // nothing. Any other failure (a tile that can't be read or decoded) fails
+  // the read instead of leaving the tile blank.
+  if (readers::simpletiff_decode::IsAbsentTileStatus(tile_or.status())) {
+    return aifocore::Status::OkStatus();
   }
-
-  return aifocore::Status::OkStatus();
+  return tile_or.status();
 }
 
 runtime::TileKey AperioTileExecutor::MakeCacheKey(
